@@ -19,6 +19,5 @@ class EntityStateViewModel(stateFlow: Flow<EntityState>): ViewModel() {
 	}
 	val liveData = stateFlow.asLiveData()
 	val label = liveData.map { it.attributes["friendly_name"] as? String ?: it.entityId }
-	val value = liveData.map { it.state }
-	val units = liveData.map { it.attributes["unit_of_measurement"] as? String ?: ""}
+	val value = liveData.map { it.stateText }
 }

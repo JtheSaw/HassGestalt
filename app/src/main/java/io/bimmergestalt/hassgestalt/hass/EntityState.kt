@@ -16,8 +16,11 @@ data class EntityState(
 	}
 
 	val label = attributes["friendly_name"] as? String ?: entityId
-	val stateText = ((attributes["raw_state_text"] as? String) ?: state) +
-	                ((attributes["unit_of_measurement"] as? String)?.let { " $it" } ?: "")
+	val stateText: String
+		get() = DisplayValueFormatter.formatStateText(
+			(attributes["raw_state_text"] as? String) ?: state,
+			attributes["unit_of_measurement"] as? String
+		)
 	val domain = entityId.split('.').first()
 
 	fun icon(): String {

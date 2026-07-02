@@ -5,8 +5,34 @@ import io.bimmergestalt.hassgestalt.hass.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.Locale
 
 class LovelaceDashboardTest {
+	@Test
+	fun testFormatStateTextRoundsTwoDecimals() {
+		assertEquals("123,32 W", DisplayValueFormatter.formatStateText("123.321", "W", Locale.GERMANY))
+		assertEquals("123,32 W", DisplayValueFormatter.formatStateText("123,321", "W", Locale.GERMANY))
+		assertEquals("on", DisplayValueFormatter.formatStateText("on", locale = Locale.GERMANY))
+	}
+
+	@Test
+	fun testEntityStateTextFormatsRawStateText() {
+		val entityState = EntityState(
+			"sensor.temperature",
+			"123.321",
+			mapOf("raw_state_text" to "123.321", "unit_of_measurement" to "W"),
+			java.time.OffsetDateTime.MIN
+		)
+
+		val previousLocale = Locale.getDefault()
+		Locale.setDefault(Locale.GERMANY)
+		try {
+			assertEquals("123,32 W", entityState.stateText)
+		} finally {
+			Locale.setDefault(previousLocale)
+		}
+	}
+
 	@Test
 	fun testDashboard() {
 		val json = JSONObject("""{"views":[{"title":"Home","cards":[
@@ -50,6 +76,118 @@ class LovelaceDashboardTest {
 		lovelace as LovelaceCardEntities
 		assertEquals(1, lovelace.entities.size)
 		assertEquals("lock.garage_door_lock", lovelace.entities[0].entityId)
+	}
+
+	@Test
+	fun testAutoEntitiesCardParse() {
+		val json = JSONObject("""{
+			"type": "custom:auto-entities",
+			"card": {
+			  "type": "entities",
+			  "title": "Auto"
+			},
+			"filter": {
+			  "include": [
+			    {"domain": "light"}
+			  ]
+			}
+		}""".trimIndent())
+		val lovelace = LovelaceCard.parse(json)
+		assertTrue(lovelace is LovelaceCardAutoEntities)
+	}
+
+	@Test
+	fun testAutoEntitiesResolveMvpFilters() {
+		val json = JSONObject("""{
+			"type": "custom:auto-entities",
+			"card": {
+			  "type": "entities",
+			  "title": "Auto"
+			},
+			"entities": [
+			  {"entity": "switch.fan", "name": "Static fan"}
+			],
+			"filter": {
+			  "include": [
+			    {"domain": "light", "entity_id": "light.*", "options": {"name": "Auto Light"}},
+			    {"attributes": {"device_class": "motion"}}
+			  ],
+			  "exclude": [
+			    {"entity_id": "light.garage"}
+			  ]
+			}
+		}""".trimIndent())
+
+		val lovelace = LovelaceCard.parse(json) as? LovelaceCardAutoEntities
+		assertNotNull(lovelace)
+
+		val states = listOf(
+			EntityState("light.kitchen", "on", mapOf("friendly_name" to "Kitchen Light"), java.time.OffsetDateTime.MIN),
+			EntityState("light.garage", "off", mapOf("friendly_name" to "Garage Light"), java.time.OffsetDateTime.MIN),
+			EntityState("binary_sensor.hall_motion", "on", mapOf("friendly_name" to "Hall Motion", "device_class" to "motion"), java.time.OffsetDateTime.MIN)
+		).associateBy { it.entityId }
+
+		val resolved = lovelace!!.resolve(states)
+		assertEquals(listOf("switch.fan", "light.kitchen", "binary_sensor.hall_motion"), resolved.entities.map { it.entityId })
+		assertEquals("Static fan", resolved.entities[0].attributes["name"])
+		assertEquals("Auto Light", resolved.entities[1].attributes["name"])
+		assertEquals("entities", resolved.entities[1].attributes["type"])
+	}
+
+	@Test
+	fun testAutoEntitiesExcludeByFriendlyNameRegex() {
+		val json = JSONObject("""{
+			"type": "custom:auto-entities",
+			"card": {
+			  "type": "entities"
+			},
+			"filter": {
+			  "include": [
+			    {"domain": "sensor"}
+			  ],
+			  "exclude": [
+			    {"attributes": {"friendly_name": "/.*(ae504|Mi Note 10).*/"}}
+			  ]
+			}
+		}""".trimIndent())
+
+		val lovelace = LovelaceCard.parse(json) as? LovelaceCardAutoEntities
+		assertNotNull(lovelace)
+
+		val states = listOf(
+			EntityState("sensor.keep", "10", mapOf("friendly_name" to "Boiler Temp"), java.time.OffsetDateTime.MIN),
+			EntityState("sensor.hide1", "20", mapOf("friendly_name" to "Phone ae504 Battery"), java.time.OffsetDateTime.MIN),
+			EntityState("sensor.hide2", "30", mapOf("friendly_name" to "Mi Note 10 Charge"), java.time.OffsetDateTime.MIN)
+		).associateBy { it.entityId }
+
+		val resolved = lovelace!!.resolve(states)
+		assertEquals(listOf("sensor.keep"), resolved.entities.map { it.entityId })
+	}
+
+	@Test
+	fun testAutoEntitiesResolveNumericStateFilter() {
+		val json = JSONObject("""{
+			"type": "custom:auto-entities",
+			"card": {
+			  "type": "entities"
+			},
+			"filter": {
+			  "include": [
+			    {"state": "> 20"}
+			  ]
+			}
+		}""".trimIndent())
+
+		val lovelace = LovelaceCard.parse(json) as? LovelaceCardAutoEntities
+		assertNotNull(lovelace)
+
+		val states = listOf(
+			EntityState("sensor.coolant", "21.4", mapOf("friendly_name" to "Coolant"), java.time.OffsetDateTime.MIN),
+			EntityState("sensor.outside", "19.9", mapOf("friendly_name" to "Outside"), java.time.OffsetDateTime.MIN)
+		).associateBy { it.entityId }
+
+		val resolved = lovelace!!.resolve(states)
+		assertEquals(listOf("sensor.coolant"), resolved.entities.map { it.entityId })
 	}
 
 	@Test
@@ -105,15 +243,21 @@ class LovelaceDashboardTest {
 		assertEquals("sensor.cpu_usage", lovelace.entityId)
 
 		val source = EntityRepresentation("", 0, "sensor.cpu_usage", "", "28.0", "28.0", null)
-		val green = lovelace.apply(source)
-		assertEquals(EntityColor.GAUGE_COLORS["green"], green.color)
-		assertEquals("28.0 %", green.stateText)
-		val yellow = lovelace.apply(source.copy(state="67.5", stateText = "67.5"))
-		assertEquals(EntityColor.GAUGE_COLORS["yellow"], yellow.color)
-		assertEquals("67.5 %", yellow.stateText)
-		val red = lovelace.apply(source.copy(state="85.0", stateText = "85.0"))
-		assertEquals(EntityColor.GAUGE_COLORS["red"], red.color)
-		assertEquals("85.0 %", red.stateText)
+		val previousLocale = Locale.getDefault()
+		Locale.setDefault(Locale.GERMANY)
+		try {
+			val green = lovelace.apply(source)
+			assertEquals(EntityColor.GAUGE_COLORS["green"], green.color)
+			assertEquals("28,00 %", green.stateText)
+			val yellow = lovelace.apply(source.copy(state="67.5", stateText = "67.5"))
+			assertEquals(EntityColor.GAUGE_COLORS["yellow"], yellow.color)
+			assertEquals("67,50 %", yellow.stateText)
+			val red = lovelace.apply(source.copy(state="85.0", stateText = "85.0"))
+			assertEquals(EntityColor.GAUGE_COLORS["red"], red.color)
+			assertEquals("85,00 %", red.stateText)
+		} finally {
+			Locale.setDefault(previousLocale)
+		}
 	}
 
 	@Test

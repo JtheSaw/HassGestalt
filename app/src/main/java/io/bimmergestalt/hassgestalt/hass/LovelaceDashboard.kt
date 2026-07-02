@@ -61,14 +61,18 @@ class LovelaceDashboard(val cards: List<LovelaceCard>) {
 		}
 	}
 
+	fun requiresEntitySnapshot(): Boolean = cards.any { it is LovelaceCardAutoEntities }
+
 	fun flatten(hassApi: HassApi, stateTracker: StateTracker): List<Flow<EntityRepresentation>> {
 		val results = ArrayList<Flow<EntityRepresentation>>()
+		fun renderEntity(entityCard: LovelaceCardEntity) {
+			results.add(stateTracker[entityCard.entityId].asRepresentation().map { entityCard.apply(it) }.gainControl(entityCard, hassApi))
+		}
 		cards.forEach { card ->
 			when (card) {
-				is LovelaceCardEntities -> results.addAll(card.entities.map { entityCard ->
-					stateTracker[entityCard.entityId].asRepresentation().map{entityCard.apply(it)}.gainControl(entityCard, hassApi)
-				})
-				is LovelaceCardEntity -> results.add(stateTracker[card.entityId].asRepresentation().map{card.apply(it)}.gainControl(card, hassApi))
+				is LovelaceCardAutoEntities -> card.resolve(stateTracker.lastState).entities.forEach { renderEntity(it) }
+				is LovelaceCardEntities -> card.entities.forEach { renderEntity(it) }
+				is LovelaceCardEntity -> renderEntity(card)
 			}
 		}
 		return results
@@ -86,6 +90,7 @@ sealed class LovelaceCard {
 			return when {
 				!data.optBoolean("hass_gestalt", true) -> null   // custom attribute to hide an entity
 				type == "map" -> null       // doesn't translate well to a text string
+				type == "custom:auto-entities" -> LovelaceCardAutoEntities.parse(data)
 				data.has("entity") && data.optString("type") == "gauge" -> {
 					LovelaceCardGauge(data.optString("entity"), data.toMap())
 				}
@@ -134,6 +139,77 @@ sealed class LovelaceCard {
 class LovelaceCardEntities(val entities: List<LovelaceCardEntity>): LovelaceCard() {
 	override fun toString(): String {
 		return "LovelaceCardEntities($entities)"
+	}
+}
+
+class LovelaceCardAutoEntities(
+	private val card: Map<String, Any?>,
+	private val staticEntities: List<Map<String, Any?>>,
+	private val includeFilters: List<Map<String, Any?>>,
+	private val excludeFilters: List<Map<String, Any?>>,
+	private val cardParam: String,
+): LovelaceCard() {
+	companion object {
+		fun parse(data: JSONObject): LovelaceCardAutoEntities? {
+			val cardData = data.optJSONObject("card")?.toMap() ?: return null
+			val filterData = data.optJSONObject("filter")?.toMap() ?: emptyMap()
+			return LovelaceCardAutoEntities(
+				card = cardData,
+				staticEntities = parseEntityConfigs(data.optJSONArray("entities")?.map { it }),
+				includeFilters = parseFilterConfigs(filterData["include"]),
+				excludeFilters = parseFilterConfigs(filterData["exclude"]),
+				cardParam = data.optString("card_param", "entities")
+			)
+		}
+
+		private fun parseEntityConfigs(entries: List<Any?>?): List<Map<String, Any?>> {
+			return entries?.mapNotNull { entry ->
+				when (entry) {
+					is String -> mapOf("entity" to entry)
+					is JSONObject -> entry.toMap()
+					is Map<*, *> -> entry.asStringAnyMap()
+					else -> null
+				}
+			} ?: emptyList()
+		}
+
+		private fun parseFilterConfigs(filters: Any?): List<Map<String, Any?>> {
+			return (filters as? List<*>)?.mapNotNull { (it as? Map<*, *>)?.asStringAnyMap() } ?: emptyList()
+		}
+	}
+
+	fun resolve(entityStates: Map<String, EntityState>): LovelaceCardEntities {
+		if (cardParam != "entities") {
+			return LovelaceCardEntities(emptyList())
+		}
+
+		val includedEntities = ArrayList<Map<String, Any?>>()
+		includedEntities.addAll(staticEntities)
+		includeFilters.forEach { filter ->
+			val options = (filter["options"] as? Map<*, *>)?.asStringAnyMap() ?: emptyMap()
+			entityStates.values
+				.filter { matchesAutoEntityFilter(it, filter) }
+				.forEach { state ->
+					includedEntities.add(options + mapOf("entity" to state.entityId))
+				}
+		}
+
+		val filteredEntities = includedEntities.mapNotNull { entityConfig ->
+			val entityId = entityConfig["entity"] as? String ?: return@mapNotNull null
+			if (entityConfig["hass_gestalt"] == false) {
+				return@mapNotNull null
+			}
+			val entityState = entityStates[entityId]
+			if (entityState != null && excludeFilters.any { matchesAutoEntityFilter(entityState, it) }) {
+				return@mapNotNull null
+			}
+			LovelaceCardEntity(entityId, card + entityConfig)
+		}
+		return LovelaceCardEntities(filteredEntities)
+	}
+
+	override fun toString(): String {
+		return "LovelaceCardAutoEntities(card=$card, staticEntities=$staticEntities, includeFilters=$includeFilters, excludeFilters=$excludeFilters, cardParam=$cardParam)"
 	}
 }
 
@@ -222,9 +298,9 @@ class LovelaceCardGauge(entityId: String, attributes: Map<String, Any?>): Lovela
 		var output = super.apply(representation)
 
 		val value = representation.state.toFloatOrNull()
-		val forcedUnit = attributes["unit"]
+			val forcedUnit = attributes["unit"] as? String
 		if (value != null && forcedUnit != null) {
-			output = output.copy(stateText = "${representation.state} $forcedUnit")
+				output = output.copy(stateText = DisplayValueFormatter.formatStateText(representation.state, forcedUnit))
 		}
 
 		val severityDefs = attributes["severity"] as? Map<*, *>
@@ -254,4 +330,80 @@ class LovelaceCardGauge(entityId: String, attributes: Map<String, Any?>): Lovela
 		}
 		return output
 	}
+}
+
+private fun matchesAutoEntityFilter(entityState: EntityState, filter: Map<String, Any?>): Boolean {
+	return filter.all { entry ->
+		val key = entry.key.substringBefore(' ')
+		when (key) {
+			"options", "sort" -> true
+			"domain" -> matchesAutoEntityValue(entityState.domain, entry.value)
+			"state" -> matchesAutoEntityValue(entityState.state, entry.value)
+			"entity_id" -> matchesAutoEntityValue(entityState.entityId, entry.value)
+			"name" -> matchesAutoEntityValue(entityState.label, entry.value)
+			"attributes" -> {
+				(entry.value as? Map<*, *>)?.asStringAnyMap()?.all { attributeEntry ->
+					matchesAutoEntityValue(entityState.attributes[attributeEntry.key], attributeEntry.value)
+				} ?: false
+			}
+			else -> false
+		}
+	}
+}
+
+private fun matchesAutoEntityValue(actual: Any?, expected: Any?): Boolean {
+	if (actual == null) return false
+	return when (expected) {
+		is String -> {
+			val expectedText = expected.trim()
+			val numericComparison = numericComparison(actual, expectedText)
+			when {
+				numericComparison != null -> numericComparison
+				isRegexPattern(expectedText) -> regexMatch(actual.toString(), expectedText)
+				expectedText.contains('*') -> wildcardMatch(actual.toString(), expectedText)
+				else -> actual.toString() == expectedText
+			}
+		}
+		is Number -> actual.toString().replace(',', '.').toDoubleOrNull()?.let { it == expected.toDouble() } ?: false
+		is Boolean -> actual.toString().equals(expected.toString(), ignoreCase = true)
+		else -> actual == expected
+	}
+}
+
+private fun numericComparison(actual: Any, expected: String): Boolean? {
+	val match = Regex("""^\s*(<=|>=|<|>|=|!)\s*(-?\d+(?:[\.,]\d+)?)\s*$""").matchEntire(expected) ?: return null
+	val actualNumeric = actual.toString().replace(',', '.').toDoubleOrNull() ?: return false
+	val expectedNumeric = match.groupValues[2].replace(',', '.').toDoubleOrNull() ?: return false
+	return when (match.groupValues[1]) {
+		"<" -> actualNumeric < expectedNumeric
+		">" -> actualNumeric > expectedNumeric
+		"<=" -> actualNumeric <= expectedNumeric
+		">=" -> actualNumeric >= expectedNumeric
+		"=" -> actualNumeric == expectedNumeric
+		"!" -> actualNumeric != expectedNumeric
+		else -> false
+	}
+}
+
+private fun wildcardMatch(actual: String, expected: String): Boolean {
+	val pattern = expected.split('*').joinToString(".*") { Regex.escape(it) }
+	return Regex("^$pattern$").matches(actual)
+}
+
+private fun isRegexPattern(expected: String): Boolean {
+	return expected.length >= 2 && expected.startsWith('/') && expected.endsWith('/')
+}
+
+private fun regexMatch(actual: String, expected: String): Boolean {
+	return try {
+		Regex(expected.substring(1, expected.length - 1)).containsMatchIn(actual)
+	} catch (_: IllegalArgumentException) {
+		false
+	}
+}
+
+private fun Map<*, *>.asStringAnyMap(): Map<String, Any?> {
+	return this
+		.filterKeys { it is String }
+		.mapKeys { it.key as String }
 }

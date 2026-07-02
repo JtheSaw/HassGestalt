@@ -55,6 +55,9 @@ class Lovelace(val api: HassApi, val state: StateTracker) {
 
 	suspend fun renderDashboard(urlPath: String): List<Flow<EntityRepresentation>> {
 		val dashboard = getDashboardConfig(urlPath)
+		if (dashboard.requiresEntitySnapshot()) {
+			state.fetchStates()
+		}
 		return dashboard.flatten(api, state)
 	}
 }
