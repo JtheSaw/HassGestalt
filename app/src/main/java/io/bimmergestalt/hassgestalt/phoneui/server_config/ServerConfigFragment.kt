@@ -1,10 +1,15 @@
 package io.bimmergestalt.hassgestalt.phoneui.server_config
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.Button
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
@@ -12,8 +17,13 @@ import io.bimmergestalt.hassgestalt.OauthAccess
 import io.bimmergestalt.hassgestalt.R
 import io.bimmergestalt.hassgestalt.ServerConfigBinding
 import io.bimmergestalt.hassgestalt.data.ServerConfigPersistence
+import io.bimmergestalt.hassgestalt.hass.PERSONAL_CAR_DATA
+import io.bimmergestalt.hassgestalt.hass.canReadCarLocation
 
 class ServerConfigFragment: Fragment() {
+	private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+		updateLocationButton()
+	}
 	val viewModel by activityViewModels<ServerConfigViewModel>()
 	val oauthAccess by lazy { OauthAccess(requireContext(), viewModel.serverConfig.authState) {
 		// trigger the LiveData to update with the authState, even if it's the same
@@ -40,12 +50,33 @@ class ServerConfigFragment: Fragment() {
 		super.onViewCreated(view, savedInstanceState)
 
 		oauthAccess.handleAuthorizationResponse(requireActivity().intent)
+		view.findViewById<Button>(R.id.btn_car_location).setOnClickListener {
+			val prefs = requireContext().getSharedPreferences("CarPermissions", android.content.Context.MODE_PRIVATE)
+			if (requireContext().canReadCarLocation() ||
+				(prefs.getBoolean("asked", false) && !shouldShowRequestPermissionRationale(PERSONAL_CAR_DATA))) {
+				startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${requireContext().packageName}")))
+			} else {
+				prefs.edit().putBoolean("asked", true).apply()
+				locationPermission.launch(PERSONAL_CAR_DATA)
+			}
+		}
 		view.findViewById<EditText>(R.id.txt_instance_url).setOnEditorActionListener { v, actionId, event ->
 			// couldn't figure out databinding syntax
 			// android:onEditorAction="@{(view, actionId, event) -> controller.startLogin()}"
 			controller.startLogin()
 			true
 		}
+	}
+
+	override fun onResume() {
+		super.onResume()
+		updateLocationButton()
+	}
+
+	private fun updateLocationButton() {
+		view?.findViewById<Button>(R.id.btn_car_location)?.setText(
+			if (requireContext().canReadCarLocation()) R.string.manage_car_location else R.string.enable_car_location
+		)
 	}
 
 	override fun onDestroy() {

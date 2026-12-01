@@ -72,12 +72,12 @@ class OauthAccess(private val context: Context, private val previousAuthState: A
 		}
 	}
 
-	fun tryRefreshToken() {
-		if (authState.refreshToken != null && authState.needsTokenRefresh) {
-			authService.performTokenRequest(authState.createTokenRefreshRequest()) { response, ex ->
+	fun tryRefreshToken(state: AuthState = authState) {
+		if (state.refreshToken != null && state.needsTokenRefresh) {
+			authService.performTokenRequest(state.createTokenRefreshRequest()) { response, ex ->
 				Log.d(TAG, "Received token response $response $ex")
-				authState.update(response, ex)
-				callback(authState)
+				state.update(response, ex)
+				callback(state)
 			}
 		} else {
 //			Log.d(TAG, "Not refreshing token: refreshToken isNull:${authState.refreshToken == null} needsRefresh:${authState.needsTokenRefresh} accessToken isNull:${authState.accessToken == null}")

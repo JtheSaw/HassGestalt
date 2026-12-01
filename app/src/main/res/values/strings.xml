@@ -7,6 +7,8 @@
     <string name="lbl_demo">Demo Server</string>
     <string name="lbl_login">Login</string>
     <string name="lbl_logout">Logout</string>
+    <string name="enable_car_location">Enable vehicle location</string>
+    <string name="manage_car_location">Manage vehicle location</string>
     <string name="lbl_server_found">Server found</string>
     <string name="lbl_server_not_found">Server not found</string>
 

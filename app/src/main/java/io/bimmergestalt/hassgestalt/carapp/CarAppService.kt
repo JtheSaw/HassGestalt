@@ -10,12 +10,14 @@ import io.bimmergestalt.hassgestalt.OauthAccess
 import io.bimmergestalt.hassgestalt.data.ServerConfig
 import io.bimmergestalt.hassgestalt.data.ServerConfigPersistence
 import io.bimmergestalt.hassgestalt.hass.Lovelace
+import io.bimmergestalt.hassgestalt.hass.syncVehicleSensors
 import io.bimmergestalt.hassgestalt.hass.hassApi
 import io.bimmergestalt.hassgestalt.hass.stateTracker
 import io.bimmergestalt.idriveconnectkit.android.CarAppAssetResources
 import io.bimmergestalt.idriveconnectkit.android.IDriveConnectionReceiver
 import io.bimmergestalt.idriveconnectkit.android.IDriveConnectionStatus
 import io.bimmergestalt.idriveconnectkit.android.security.SecurityAccess
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -23,11 +25,12 @@ class CarAppService: LifecycleService() {
 
 	var thread: CarThread? = null
 	var app: CarApp? = null
+	private var sensorJob: Job? = null
 
 	val serverConfig = ServerConfig()
 	val oauthAccess by lazy { OauthAccess(this, serverConfig.authState) {
 		// trigger the LiveData to update with the authState, even if it's the same
-		serverConfig.authState = it
+		if (serverConfig.authState === it) serverConfig.authState = it
 	} }
 	val serverConfigPersistence by lazy { ServerConfigPersistence(this, lifecycleScope) }
 
@@ -39,7 +42,7 @@ class CarAppService: LifecycleService() {
 		serverConfigPersistence.startSaving()
 		lifecycleScope.launch {
 			serverConfig.flow.collect {
-				oauthAccess.tryRefreshToken()
+				it.authState?.let(oauthAccess::tryRefreshToken)
 			}
 		}
 	}
@@ -71,6 +74,7 @@ class CarAppService: LifecycleService() {
 	 * The car has disconnected, so forget the previous details
 	 */
 	override fun onUnbind(intent: Intent?): Boolean {
+		sensorJob?.cancel()
 		IDriveConnectionStatus.reset()
 		return super.onUnbind(intent)
 	}
@@ -80,6 +84,11 @@ class CarAppService: LifecycleService() {
 	 */
 	fun startThread() {
 		val iDriveConnectionStatus = IDriveConnectionReceiver()
+		if (iDriveConnectionStatus.isConnected && sensorJob?.isActive != true) {
+			sensorJob = lifecycleScope.launch {
+				syncVehicleSensors(serverConfig, oauthAccess::tryRefreshToken)
+			}
+		}
 		val securityAccess = SecurityAccess.getInstance(applicationContext)
 		if (iDriveConnectionStatus.isConnected &&
 			securityAccess.isConnected() &&

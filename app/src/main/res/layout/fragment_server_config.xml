@@ -77,6 +77,12 @@
             android:text="@string/lbl_login"
             android:onClick="@{() -> controller.startLogin()}"/>
         <Button
+            android:id="@+id/btn_car_location"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:visibility="@{viewModel.canLogout}"
+            android:text="@string/enable_car_location"/>
+        <Button
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:visibility="@{viewModel.canLogout}"
